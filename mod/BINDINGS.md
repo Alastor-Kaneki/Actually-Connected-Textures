@@ -68,3 +68,60 @@ now emits unambiguous six-face aliases and restores vanilla flipbooks on the new
 aliases' base variations. Bounded status diagnostics report actual biome/neighbor
 names and whether filters matched, to support device diagnosis without claiming
 an observed in-game fix.
+
+## Minecraft 1.26.70 (1.6.3)
+
+Checked statically in these user-supplied arm64 `libminecraftpe.so` files:
+
+| Minecraft | SHA-256 |
+| --- | --- |
+| 1.26.66.01 | `86e3383be5a1fc34c109ab77fe5e29bcbe9e91c4de4a96bf497cfa89595a0604` |
+| 1.26.70.03 | `4058988bd6af48371201d46ef54795a495f44d33b9bc87a00223654f89072c26` |
+
+All 21 patterns used up to 1.6.2 resolve exactly once in 1.26.66.01. In 1.26.70.03,
+18 still resolve exactly once. The pane and chunk-build functions changed; their new
+patterns come from
+[BedrockTools' 1.26.70 commit](https://github.com/QYCottage/BedrockTools/commit/6994a1f)
+and resolve once each (the build pattern starts 36 bytes into the function).
+
+| Binding | 1.26.66.01 VA | 1.26.70.03 VA |
+| --- | --- | --- |
+| tessellateFaceDown | `0xaa5fa04` | `0x9fed6c4` |
+| tessellateFaceUp | `0xaa602dc` | `0x9fee15c` |
+| tessellateFaceNorth | `0xaa60bb4` | `0x9feea34` |
+| tessellateFaceSouth | `0xaa614dc` | `0x9fef35c` |
+| tessellateFaceWest | `0xaa61df4` | `0x9fefc74` |
+| tessellateFaceEast | `0xaa626f8` | `0x9ff0578` |
+| getTexture(pos, slot, variant) | `0xab12328` | `0x9fe65c4` |
+| tessellateDoubleThinFenceInWorld | `0xaa6f408` | `0x9ffcb5c` |
+| useNewTessellation | `0xaa5c2e0` | `0x9fe7dd4` |
+| RenderChunkBuilder::build | `0xa9c4e84` | `0x9f29690` |
+| getBlockForTessellation | `0x10371f7c` | `0xfc9f9c4` |
+| TextureUVCoordinateSet copy | `0xb0c9418` | `0xa60b96c` |
+| TextureUVCoordinateSet dtor | `0xab049f8` | `0x9fd8f9c` |
+| vertexUV | `0xac2c3fc` | `0xa1c9684` |
+| graphicsForBlock | `0xab04b1c` | `0x9fd90c0` |
+| getBiome | `0x1037b980` | `0xfca98a4` |
+| getTexture(slot, variant) | `0xab12050` | `0x9fe63f8` |
+| getTexture(slot, Block const&) | `0xab1221c` | inlined |
+| Block::getVariant | `0x109f8b64` | `0x10381dc4` |
+| tessellateInWorld | `0xaa630bc` | `0x9ff0f3c` |
+| tessellateBlockInWorld | `0xaa5d7b4` | `0x9fea184` |
+
+Layouts in 1.26.70:
+
+* `HashedString` text is now `std::variant<std::string, std::string_view>` at +8 with
+  the index at +0x20 (the string accessor at `0x136277f4` dispatches on it; index 0
+  decodes a libc++ string, index 1 loads pointer and length).
+* BlockLegacy's full name moved from +0xC8 to +0xD0 (`useNewTessellation` and other
+  callers of the accessor read `Block+0x68`, then +0xD0).
+* `Biome::mHash` stays at +0x190.
+* The face functions and the UV copy/dtor, vertexUV, getBlock and getVariant code
+  match 1.26.66.01 apart from relocated addresses, so the tessellator and UV offsets
+  are unchanged. `RenderChunkBuilder` still holds its tessellator pointer at +0x10.
+
+`tessellateBlockInWorld` now asks a helper at `0x9fedf9c` for each face texture. It
+tail-calls the hooked position-taking getter unless the tessellator byte at +0x7C is
+set (the pane code uses that byte to select full brightness, so it looks like the GUI
+path). The by-block accessor is inlined into the renderers that called it, which
+therefore keep the base texture there. None of this has been run in game yet.

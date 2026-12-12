@@ -1,4 +1,4 @@
-// Connected Textures for LeviLauncher (Minecraft Bedrock 1.26.60 / 1.26.62, arm64).
+// Connected Textures for LeviLauncher (Minecraft Bedrock 1.26.60 / 1.26.62 / 1.26.70, arm64).
 //
 // Works together with Bedrock packs made by ctm_convert.py. Each converted
 // block's texture is a variations list [base texture, tile sheet]. While a
@@ -71,6 +71,7 @@ Config g_cfg;
 std::atomic<bool> g_enabled{false};
 std::atomic<bool> g_wantEnabled{false};
 bool g_hooked = false;
+bool g_layout2670 = false;  // set by setup(): HashedString layout of 1.26.70
 uintptr_t g_addr[Sig_Count] = {};
 
 FaceFn g_faceOrig[6] = {};
@@ -154,8 +155,8 @@ const void* blockAt(void* region, ctm::Int3 q) {
 std::string_view blockName(const void* block) {
     const void* legacy = legacyOf(block);
     if (!legacy) return {};
-    const auto& name = at<std::string>(legacy, off::Legacy_Name);
-    return name.size() <= 128 ? std::string_view(name) : std::string_view{};
+    const auto name = hashedText(legacy, g_layout2670 ? off::Legacy_Name_2670 : off::Legacy_Name, g_layout2670);
+    return name.size() <= 128 ? name : std::string_view{};
 }
 
 bool connects(const ctm::SheetSpec& spec, const void* other, const void* legacy) {
@@ -190,7 +191,7 @@ struct RuleContext {
             const int p[3] = {pos.x, pos.y, pos.z};
             const void* b = g_getBiome ? g_getBiome(region, p) : nullptr;
             if (b) {
-                const auto& name = at<std::string>(b, off::Biome_Name);
+                const auto name = hashedText(b, off::Biome_Name, g_layout2670);
                 if (name.size() <= 128) biome = name;
             }
         }
@@ -715,14 +716,27 @@ bool install(Sig sig, void* detour, Fn* original) {
 
 bool setup() {
     std::vector<std::string> patterns;
-    patterns.reserve(Sig_Count);
-    for (const auto& s : kSigs) patterns.emplace_back(s.pattern);
+    patterns.reserve(Sig_Count * 2);
+    for (const auto& s : kSigs) {
+        patterns.emplace_back(s.pattern);
+        if (s.pattern2670) patterns.emplace_back(s.pattern2670);
+    }
     const auto found =
         pl::memory::resolveSignatures(std::span<const std::string>(patterns.data(), patterns.size()), "libminecraftpe.so");
     bool ok = true;
+    auto lookup = [&](const char* pattern) -> uintptr_t {
+        const auto it = found.find(pattern);
+        return it == found.end() ? 0 : it->second;
+    };
+    g_layout2670 = false;
     for (int i = 0; i < Sig_Count; ++i) {
-        const auto it = found.find(patterns[i]);
-        g_addr[i] = it == found.end() ? 0 : it->second;
+        g_addr[i] = lookup(kSigs[i].pattern);
+        if (!g_addr[i] && kSigs[i].pattern2670) {
+            if (const uintptr_t match = lookup(kSigs[i].pattern2670)) {
+                g_addr[i] = match + kSigs[i].offset2670;
+                if (i == Sig_RenderChunkBuild) g_layout2670 = true;  // the layouts changed with this build
+            }
+        }
         if (!g_addr[i]) {
             LOGE("signature not found: %s", kSigs[i].name);
             status((std::string("Not found in this game version: ") + kSigs[i].name).c_str());
@@ -730,7 +744,7 @@ bool setup() {
         }
     }
     if (!ok) {
-        LOGE("this Minecraft version is not supported (built for 1.26.60 and 1.26.62); connected textures stay off");
+        LOGE("this Minecraft version is not supported (built for 1.26.60, 1.26.62 and 1.26.70); connected textures stay off");
         return false;
     }
     g_getBlock = reinterpret_cast<GetBlockFn>(g_addr[Sig_GetBlock]);
@@ -746,7 +760,8 @@ bool setup() {
     all &= install(Sig_UseNewTessellation, reinterpret_cast<void*>(&useNewDetour), &g_useNewOrig);
     all &= install(Sig_GetTexture, reinterpret_cast<void*>(&getTextureDetour), &g_getTextureOrig);
     all &= install(Sig_GetTextureNoPos, reinterpret_cast<void*>(&getTextureNoPosDetour), &g_getTextureNoPosOrig);
-    all &= install(Sig_GetTextureForBlock, reinterpret_cast<void*>(&getTextureForBlockDetour), &g_getTextureForBlockOrig);
+    if (g_addr[Sig_GetTextureForBlock])
+        all &= install(Sig_GetTextureForBlock, reinterpret_cast<void*>(&getTextureForBlockDetour), &g_getTextureForBlockOrig);
     all &= install(Sig_TessellateWorld, reinterpret_cast<void*>(&tessellateWorldDetour), &g_tessellateWorldOrig);
     all &= install(Sig_TessellateCube, reinterpret_cast<void*>(&tessellateCubeDetour), &g_tessellateCubeOrig);
     all &= install(Sig_FaceDown, reinterpret_cast<void*>(&faceDetour<0>), &g_faceOrig[0]);
@@ -815,7 +830,7 @@ CTM_EXPORT bool PLMod_Load(JavaVM*, const PLModInfo* info) {
         g_modRoot = root;
         g_statusPath = std::string(root) + "/status.txt";
     }
-    status("Connected Textures 1.5.0 for Minecraft 1.26.60 / 1.26.62", true);
+    status("Connected Textures 1.6.3 for Minecraft 1.26.60 / 1.26.62 / 1.26.70", true);
     loadConfig(root);
     // Must run before the launcher's bundled-pack sync, even if native CTM
     // signatures are unavailable or the loader is preparing another process.
