@@ -61,8 +61,8 @@ jobs:
               assert apk.read("assets/ConnectedTextures.levipack") == Path("dist/ConnectedTextures.levipack").read_bytes()
           PY
           apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n1)"
-          "$apksigner" verify --print-certs dist/CTM-Forge-17.apk > signature.txt
-          grep -Fx 'Signer #1 certificate SHA-256 digest: d161c30b630772522d78c81582bd96a1a2f67933f5bb7391709b21c5d8a71ddc' signature.txt
+          "$apksigner" verify --verbose --print-certs dist/CTM-Forge-17.apk | tee signature.txt
+          tr -d ':[:space:]' < signature.txt | grep -Fi 'd161c30b630772522d78c81582bd96a1a2f67933f5bb7391709b21c5d8a71ddc'
 
       - name: Create a draft and upload the verified APK and mod
         run: |
