@@ -1,0 +1,119 @@
+name: Publish tested v1.6.3
+
+on:
+  push:
+    branches: ["release/publish-v1.6.3"]
+    paths: [".github/workflows/publish-v1.6.3.yml"]
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: publish-connected-textures-v1.6.3
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'Alastor-Kaneki/Actually-Connected-Textures'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_RUN_ID: "49234461593"
+      TARGET_SHA: cabd3dea84e76b69cb7664a37f555f57725d1a80
+      MOD_SHA256: ffe128aaa2a631da7fd7fca4e8ebcf66c3c16a7555efdd52a27f46a033dc1b1b
+      APK_SHA256: 832c2f777f11b82dd8f4bb2281ea4cf49e2c8a042b20c0c97f267433071ca796
+    steps:
+      - name: Verify successful main build and unused version
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN_ID" > run.json
+          gh api "repos/$GH_REPO/git/matching-refs/tags/v1.6.3" > tags.json
+          gh api "repos/$GH_REPO/releases?per_page=100" > releases.json
+          python3 - <<'PY'
+          import json, os
+          run = json.load(open("run.json"))
+          assert run["status"] == "completed" and run["conclusion"] == "success"
+          assert run["head_sha"] == os.environ["TARGET_SHA"] and run["head_branch"] == "main"
+          assert run["event"] == "push" and run["run_number"] == 56
+          assert run["path"] == ".github/workflows/build.yml"
+          assert all(t["ref"] != "refs/tags/v1.6.3" for t in json.load(open("tags.json")))
+          assert all(r["tag_name"] != "v1.6.3" for r in json.load(open("releases.json")))
+          PY
+
+      - name: Verify artifacts from Build 56
+        run: |
+          set -euo pipefail
+          gh run download "$BUILD_RUN_ID" --name ConnectedTextures-levipack --dir dist
+          gh run download "$BUILD_RUN_ID" --name CTM-Forge-apk --dir dist
+          python3 - <<'PY'
+          import hashlib, json, os, zipfile
+          from pathlib import Path
+          for name, key in [("ConnectedTextures.levipack", "MOD_SHA256"), ("CTM-Forge-17.apk", "APK_SHA256")]:
+              assert hashlib.sha256(Path("dist", name).read_bytes()).hexdigest() == os.environ[key]
+          with zipfile.ZipFile("dist/ConnectedTextures.levipack") as mod:
+              assert mod.testzip() is None
+              assert json.loads(mod.read("manifest.json"))["version"] == "1.6.3"
+          with zipfile.ZipFile("dist/CTM-Forge-17.apk") as apk:
+              assert apk.testzip() is None
+              assert apk.read("assets/ConnectedTextures.levipack") == Path("dist/ConnectedTextures.levipack").read_bytes()
+          PY
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n1)"
+          "$apksigner" verify --print-certs dist/CTM-Forge-17.apk > signature.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: d161c30b630772522d78c81582bd96a1a2f67933f5bb7391709b21c5d8a71ddc' signature.txt
+
+      - name: Create a draft and upload the verified APK and mod
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          Connected Textures **1.6.3** adds Minecraft Bedrock **1.26.70** support on Android arm64 with LeviLauncher. It keeps the existing support for 1.26.60 and 1.26.62.
+
+          ### Installation
+
+          - **Already using CTM Forge build 17?** Open **Settings → Updates → Check for updates**, then tap **Install mod** and import it into LeviLauncher. You can also import **ConnectedTextures.levipack** directly. Restart LeviLauncher after importing.
+          - **Installing CTM Forge for the first time?** Download **CTM-Forge-17.apk**. It bundles the same 1.6.3 mod. The app version is still build 17, so existing users can update the mod without reinstalling the app.
+
+          ### Compatibility
+
+          This update adapts pane rendering, chunk building, and block and biome name lookups to 1.26.70. Some special-shaped blocks may still show their base texture on that version.
+
+          [Build #56](https://github.com/Alastor-Kaneki/Actually-Connected-Textures/actions/runs/49234461593) passed. The contributor confirmed connected textures and biome rules in game on 1.26.70. Neighbor rules on 1.26.70 and rendering on 1.26.60 and 1.26.62 still need device testing.
+
+          Thanks to @catnotanyone for [PR #17](https://github.com/Alastor-Kaneki/Actually-Connected-Textures/pull/17).
+          NOTES
+          gh api --method POST "repos/$GH_REPO/releases" -f tag_name=v1.6.3 -f target_commitish="$TARGET_SHA" \
+            -f name="Connected Textures 1.6.3 — Minecraft 1.26.70 support" -f body="$(cat notes.md)" \
+            -F draft=true -F prerelease=false > draft.json
+          jq -e '.draft and .tag_name == "v1.6.3" and .target_commitish == env.TARGET_SHA' draft.json
+          echo "RELEASE_ID=$(jq -r .id draft.json)" >> "$GITHUB_ENV"
+          gh release upload v1.6.3 dist/ConnectedTextures.levipack dist/CTM-Forge-17.apk
+
+      - name: Verify uploaded assets and publish as latest
+        run: |
+          set -euo pipefail
+          # Draft tags do not resolve via /releases/tags; use the returned release ID.
+          gh api "repos/$GH_REPO/releases/$RELEASE_ID" > release.json
+          python3 - <<'PY'
+          import json, os
+          release = json.load(open("release.json"))
+          assert release["draft"] and not release["prerelease"]
+          assert release["target_commitish"] == os.environ["TARGET_SHA"]
+          assets = {a["name"]: a for a in release["assets"]}
+          expected = {"ConnectedTextures.levipack": os.environ["MOD_SHA256"], "CTM-Forge-17.apk": os.environ["APK_SHA256"]}
+          assert set(assets) == set(expected)
+          for name, digest in expected.items():
+              assert assets[name]["state"] == "uploaded"
+              assert assets[name]["digest"] == "sha256:" + digest
+          PY
+          gh api --method PATCH "repos/$GH_REPO/releases/$RELEASE_ID" -F draft=false -f make_latest=true > published.json
+          gh api "repos/$GH_REPO/git/ref/tags/v1.6.3" > tag.json
+          python3 - <<'PY'
+          import json, os
+          release = json.load(open("published.json"))
+          assert not release["draft"] and not release["prerelease"]
+          assert release["tag_name"] == "v1.6.3" and release["published_at"]
+          assert json.load(open("tag.json"))["object"]["sha"] == os.environ["TARGET_SHA"]
+          print(release["html_url"])
+          PY
